@@ -1,0 +1,42 @@
+services:
+  mysql-customer-test:
+    image: mysql:8.0
+    container_name: tracking-mysql-customer-test
+    environment:
+      TZ: America/Sao_Paulo
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: customer_batch_test
+      MYSQL_USER: tracking_user
+      MYSQL_PASSWORD: tracking_pass
+    ports:
+      - "3317:3306"
+    volumes:
+      - ./docker/init/01-customer-batch-schema.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "tracking_user", "-ptracking_pass"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    tmpfs:
+      - /var/lib/mysql
+
+  mysql-invoice-test:
+    image: mysql:8.0
+    container_name: tracking-mysql-invoice-test
+    environment:
+      TZ: America/Sao_Paulo
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: invoice_batch_test
+      MYSQL_USER: tracking_user
+      MYSQL_PASSWORD: tracking_pass
+    ports:
+      - "3318:3306"
+    volumes:
+      - ./docker/init/02-invoice-batch-schema.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "tracking_user", "-ptracking_pass"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    tmpfs:
+      - /var/lib/mysql

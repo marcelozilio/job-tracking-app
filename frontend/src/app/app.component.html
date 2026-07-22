@@ -1,0 +1,17 @@
+<mat-toolbar color="primary">
+  <mat-icon>dns</mat-icon>
+  <span style="margin-left: 8px">Spring Batch Tracker</span>
+  <span class="spacer"></span>
+  <a mat-button routerLink="/summary" routerLinkActive="active-nav-link">
+    <mat-icon>dashboard</mat-icon>
+    Resumo Diário
+  </a>
+  <a mat-button routerLink="/executions" routerLinkActive="active-nav-link">
+    <mat-icon>list</mat-icon>
+    Execuções
+  </a>
+</mat-toolbar>
+
+<main>
+  <router-outlet />
+</main>

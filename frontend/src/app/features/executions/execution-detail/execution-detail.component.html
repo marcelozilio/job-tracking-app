@@ -1,0 +1,115 @@
+<div style="display: flex; align-items: center; gap: 8px; margin-bottom: 24px">
+  <button mat-icon-button (click)="goBack()">
+    <mat-icon>arrow_back</mat-icon>
+  </button>
+  <span class="page-title" style="margin: 0">Detalhe da Execução</span>
+</div>
+
+@if (isLoading()) {
+  <div style="display: flex; justify-content: center; padding: 48px">
+    <mat-spinner diameter="40" />
+  </div>
+}
+
+@if (error()) {
+  <mat-card style="background-color: #ffebee">
+    <mat-card-content style="display: flex; align-items: center; gap: 8px; color: #c62828">
+      <mat-icon>error_outline</mat-icon>
+      <span>{{ error() }}</span>
+    </mat-card-content>
+  </mat-card>
+}
+
+@if (detail(); as d) {
+  <!-- Header da execução -->
+  <mat-card style="margin-bottom: 16px">
+    <mat-card-header>
+      <mat-card-title>{{ d.displayName }}</mat-card-title>
+      <mat-card-subtitle>Execução #{{ d.jobExecutionId }} · Instância #{{ d.jobInstanceId }}</mat-card-subtitle>
+    </mat-card-header>
+    <mat-card-content style="padding-top: 16px">
+      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px">
+        <div>
+          <div style="font-size: 12px; color: #9e9e9e">Status</div>
+          <div style="margin-top: 4px">
+            <app-status-badge [status]="d.normalizedStatus" />
+            @if (d.possibleStuck) {
+              <span class="stuck-warning" style="margin-left: 8px">
+                <mat-icon style="font-size: 14px; width: 14px; height: 14px">warning</mat-icon>
+                Possivelmente travado
+              </span>
+            }
+          </div>
+        </div>
+        <div>
+          <div style="font-size: 12px; color: #9e9e9e">Exit Code</div>
+          <div style="font-family: monospace; margin-top: 4px">{{ d.exitCode }}</div>
+        </div>
+        <div>
+          <div style="font-size: 12px; color: #9e9e9e">Criado em</div>
+          <div style="margin-top: 4px">{{ d.createTime | date:'dd/MM/yyyy HH:mm:ss' }}</div>
+        </div>
+        <div>
+          <div style="font-size: 12px; color: #9e9e9e">Início</div>
+          <div style="margin-top: 4px">{{ d.startTime | date:'HH:mm:ss' }}</div>
+        </div>
+        <div>
+          <div style="font-size: 12px; color: #9e9e9e">Fim</div>
+          <div style="margin-top: 4px">{{ d.endTime ? (d.endTime | date:'HH:mm:ss') : '—' }}</div>
+        </div>
+        <div>
+          <div style="font-size: 12px; color: #9e9e9e">Duração</div>
+          <div style="margin-top: 4px">{{ d.durationSeconds | duration }}</div>
+        </div>
+      </div>
+
+      @if (d.exitMessage) {
+        <mat-divider style="margin: 16px 0" />
+        <div style="font-size: 12px; color: #9e9e9e; margin-bottom: 6px">Mensagem de saída</div>
+        <pre style="margin: 0; font-size: 12px; white-space: pre-wrap; background: #fafafa; padding: 8px; border-radius: 4px; border: 1px solid #e0e0e0; max-height: 200px; overflow-y: auto">{{ d.exitMessage }}</pre>
+      }
+    </mat-card-content>
+  </mat-card>
+
+  <!-- Steps -->
+  <mat-card>
+    <mat-card-header>
+      <mat-card-title>Steps ({{ d.steps.length }})</mat-card-title>
+    </mat-card-header>
+    <mat-card-content style="padding: 0">
+      @if (d.steps.length === 0) {
+        <div style="text-align: center; padding: 24px; color: #9e9e9e">Nenhum step registrado.</div>
+      }
+      @if (d.steps.length > 0) {
+        <table mat-table [dataSource]="d.steps" style="width: 100%">
+          <ng-container matColumnDef="stepName">
+            <th mat-header-cell *matHeaderCellDef>Step</th>
+            <td mat-cell *matCellDef="let s">{{ s.stepName }}</td>
+          </ng-container>
+          <ng-container matColumnDef="status">
+            <th mat-header-cell *matHeaderCellDef>Status</th>
+            <td mat-cell *matCellDef="let s"><app-status-badge [status]="s.normalizedStatus" /></td>
+          </ng-container>
+          <ng-container matColumnDef="readCount">
+            <th mat-header-cell *matHeaderCellDef>Lidos</th>
+            <td mat-cell *matCellDef="let s">{{ s.readCount | number }}</td>
+          </ng-container>
+          <ng-container matColumnDef="writeCount">
+            <th mat-header-cell *matHeaderCellDef>Gravados</th>
+            <td mat-cell *matCellDef="let s">{{ s.writeCount | number }}</td>
+          </ng-container>
+          <ng-container matColumnDef="skipCount">
+            <th mat-header-cell *matHeaderCellDef>Pulados</th>
+            <td mat-cell *matCellDef="let s">{{ s.readSkipCount + s.processSkipCount + s.writeSkipCount | number }}</td>
+          </ng-container>
+          <ng-container matColumnDef="duration">
+            <th mat-header-cell *matHeaderCellDef>Duração</th>
+            <td mat-cell *matCellDef="let s">{{ s.durationSeconds | duration }}</td>
+          </ng-container>
+          <tr mat-header-row *matHeaderRowDef="stepColumns"></tr>
+          <tr mat-row *matRowDef="let row; columns: stepColumns;"></tr>
+        </table>
+      }
+    </mat-card-content>
+  </mat-card>
+}

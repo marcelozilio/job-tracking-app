@@ -1,0 +1,88 @@
+server:
+  port: 8080
+
+logging:
+  level:
+    com.example.tracking: ${LOG_LEVEL:INFO}
+    org.springframework.security: WARN
+    com.zaxxer.hikari: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] [%X{requestId:-}] %-5level %logger{36} - %msg%n"
+
+spring:
+  application:
+    name: tracking-api
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    time-zone: America/Sao_Paulo
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+tracking:
+  security:
+    users:
+      - username: ${APP_USER:admin}
+        password: ${APP_PASS:admin}
+        roles: USER
+
+  cors:
+    allowed-origins:
+      - ${CORS_ALLOWED_ORIGIN:http://localhost:4200}
+
+  jobs:
+    - key: import-customers
+      job-name: importCustomersJob
+      display-name: Importação de Clientes
+      description: Importa clientes do sistema legado
+      datasource-key: customer
+      table-prefix: BATCH_
+      stuck-threshold-minutes: 60
+      max-period-days: 31
+      enabled: true
+
+    - key: process-invoices
+      job-name: processInvoicesJob
+      display-name: Processamento de Faturas
+      description: Processa faturas pendentes do ERP
+      datasource-key: invoice
+      table-prefix: BATCH_
+      stuck-threshold-minutes: 120
+      max-period-days: 31
+      enabled: true
+
+  datasources:
+    customer:
+      url: ${CUSTOMER_DB_URL:jdbc:mysql://localhost:3307/customer_batch?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=America/Sao_Paulo}
+      username: ${CUSTOMER_DB_USER:tracking_user}
+      password: ${CUSTOMER_DB_PASS:tracking_pass}
+      hikari:
+        maximum-pool-size: 5
+        minimum-idle: 1
+        connection-timeout: 5000
+        idle-timeout: 300000
+        max-lifetime: 600000
+        query-timeout-seconds: 10
+
+    invoice:
+      url: ${INVOICE_DB_URL:jdbc:mysql://localhost:3308/invoice_batch?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=America/Sao_Paulo}
+      username: ${INVOICE_DB_USER:tracking_user}
+      password: ${INVOICE_DB_PASS:tracking_pass}
+      hikari:
+        maximum-pool-size: 5
+        minimum-idle: 1
+        connection-timeout: 5000
+        idle-timeout: 300000
+        max-lifetime: 600000
+        query-timeout-seconds: 10

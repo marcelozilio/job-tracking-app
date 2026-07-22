@@ -1,0 +1,32 @@
+# Maven
+target/
+*.class
+*.jar
+*.war
+
+# Spring Boot local override — nunca commitar credenciais
+backend/src/main/resources/application-local.yml
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Node / Angular
+frontend/node_modules/
+frontend/dist/
+frontend/.angular/
+frontend/.env
+
+# E2E (Playwright)
+e2e/node_modules/
+e2e/playwright-report/
+e2e/test-results/
+
+# Docker volumes
+docker/data/
+
+# Logs
+*.log
+logs/

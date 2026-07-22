@@ -1,0 +1,123 @@
+<div class="page-title">Execuções de Jobs</div>
+
+<!-- Filtros -->
+<mat-card style="margin-bottom: 24px">
+  <mat-card-content>
+    <div style="display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap">
+      <mat-form-field appearance="outline" style="min-width: 240px">
+        <mat-label>Job</mat-label>
+        <mat-select [ngModel]="selectedJob()" (ngModelChange)="selectedJob.set($event)">
+          @for (job of jobs(); track job.key) {
+            <mat-option [value]="job.key">{{ job.displayName }}</mat-option>
+          }
+        </mat-select>
+      </mat-form-field>
+
+      <mat-form-field appearance="outline" style="min-width: 160px">
+        <mat-label>Data Inicial</mat-label>
+        <input matInput type="date" [ngModel]="startDate()" (ngModelChange)="startDate.set($event)" />
+      </mat-form-field>
+
+      <mat-form-field appearance="outline" style="min-width: 160px">
+        <mat-label>Data Final</mat-label>
+        <input matInput type="date" [ngModel]="endDate()" (ngModelChange)="endDate.set($event)" />
+      </mat-form-field>
+
+      <button mat-raised-button color="primary" (click)="search()" [disabled]="isLoading() || !selectedJob()">
+        <mat-icon>search</mat-icon>
+        Consultar
+      </button>
+    </div>
+  </mat-card-content>
+</mat-card>
+
+<!-- Loading -->
+@if (isLoading()) {
+  <div style="display: flex; justify-content: center; padding: 48px">
+    <mat-spinner diameter="40" />
+  </div>
+}
+
+<!-- Erro -->
+@if (error()) {
+  <mat-card style="background-color: #ffebee; margin-bottom: 16px">
+    <mat-card-content style="display: flex; align-items: center; gap: 8px; color: #c62828">
+      <mat-icon>error_outline</mat-icon>
+      <span>{{ error() }}</span>
+    </mat-card-content>
+  </mat-card>
+}
+
+<!-- Sem dados -->
+@if (!isLoading() && result() && executions().length === 0) {
+  <mat-card>
+    <mat-card-content style="text-align: center; padding: 48px; color: #9e9e9e">
+      <mat-icon style="font-size: 48px; width: 48px; height: 48px">inbox</mat-icon>
+      <p>Nenhuma execução encontrada no período informado.</p>
+    </mat-card-content>
+  </mat-card>
+}
+
+<!-- Tabela -->
+@if (!isLoading() && executions().length > 0) {
+  <mat-card>
+    <mat-card-content style="padding: 0">
+      <table mat-table [dataSource]="executions()" style="width: 100%">
+        <ng-container matColumnDef="status">
+          <th mat-header-cell *matHeaderCellDef>Status</th>
+          <td mat-cell *matCellDef="let row">
+            <app-status-badge [status]="row.normalizedStatus" />
+            @if (row.possibleStuck) {
+              <mat-icon matTooltip="Possivelmente travado" style="color: #e65100; font-size: 16px; vertical-align: middle; margin-left: 4px">warning</mat-icon>
+            }
+          </td>
+        </ng-container>
+
+        <ng-container matColumnDef="jobExecutionId">
+          <th mat-header-cell *matHeaderCellDef>ID Execução</th>
+          <td mat-cell *matCellDef="let row">{{ row.jobExecutionId }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="createTime">
+          <th mat-header-cell *matHeaderCellDef>Criado em</th>
+          <td mat-cell *matCellDef="let row">{{ row.createTime | date:'dd/MM/yyyy HH:mm:ss' }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="startTime">
+          <th mat-header-cell *matHeaderCellDef>Início</th>
+          <td mat-cell *matCellDef="let row">{{ row.startTime | date:'HH:mm:ss' }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="duration">
+          <th mat-header-cell *matHeaderCellDef>Duração</th>
+          <td mat-cell *matCellDef="let row">{{ row.durationSeconds | duration }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="exitCode">
+          <th mat-header-cell *matHeaderCellDef>Exit Code</th>
+          <td mat-cell *matCellDef="let row" style="font-family: monospace; font-size: 12px">{{ row.exitCode }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="actions">
+          <th mat-header-cell *matHeaderCellDef></th>
+          <td mat-cell *matCellDef="let row">
+            <button mat-icon-button matTooltip="Ver detalhes" (click)="openDetail(row)">
+              <mat-icon>open_in_new</mat-icon>
+            </button>
+          </td>
+        </ng-container>
+
+        <tr mat-header-row *matHeaderRowDef="displayedColumns"></tr>
+        <tr mat-row *matRowDef="let row; columns: displayedColumns;" style="cursor: pointer" (click)="openDetail(row)"></tr>
+      </table>
+
+      <mat-paginator
+        [length]="total()"
+        [pageSize]="pageSize()"
+        [pageIndex]="page()"
+        [pageSizeOptions]="[10, 20, 50]"
+        (page)="onPageChange($event)"
+        showFirstLastButtons />
+    </mat-card-content>
+  </mat-card>
+}

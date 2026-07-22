@@ -1,0 +1,782 @@
+================================================================================
+  ÉPICO
+================================================================================
+
+TIPO        : Épico
+CHAVE       : TRACK-001
+TÍTULO      : API de Tracking de Jobs Spring Batch
+DESCRIÇÃO   :
+  Desenvolver uma API REST somente-leitura que centralize a visualização de
+  execuções de jobs Spring Batch distribuídos em múltiplos sistemas. A API
+  consultará diretamente as tabelas de metadata geradas pelo Spring Batch
+  (BATCH_JOB_INSTANCE, BATCH_JOB_EXECUTION, BATCH_STEP_EXECUTION) sem
+  interferir nos jobs existentes.
+
+  O sistema deve suportar múltiplos bancos de dados simultaneamente, pois cada
+  aplicação batch possui seu próprio schema de metadata.
+
+OBJETIVO DE NEGÓCIO :
+  Eliminar a necessidade de acesso direto ao banco para verificar o resultado
+  de execuções de jobs. Centralizar a visibilidade operacional em uma única
+  interface, reduzindo o tempo de diagnóstico de falhas em processos batch.
+
+
+================================================================================
+  HISTÓRIA PRINCIPAL
+================================================================================
+
+TIPO        : História
+CHAVE       : TRACK-002
+ÉPICO       : TRACK-001
+TÍTULO      : [Backend] Implementar API REST de consulta de execuções Spring Batch
+
+HISTÓRIA    :
+  Como operador do sistema, quero consultar via API as execuções dos jobs
+  Spring Batch configurados, com filtros por período e visualização de steps,
+  para que eu possa acompanhar o resultado dos processos batch sem precisar
+  acessar diretamente o banco de dados.
+
+CONTEXTO    :
+  Os jobs Spring Batch estão distribuídos em aplicações e bancos diferentes.
+  Cada banco tem suas próprias tabelas metadata (BATCH_JOB_INSTANCE,
+  BATCH_JOB_EXECUTION, BATCH_STEP_EXECUTION). A API deve saber qual banco
+  consultar com base no job selecionado, sem expor credenciais ou detalhes
+  de infraestrutura.
+
+ESCOPO      :
+  Inclui:
+    - Endpoint de listagem de jobs configurados
+    - Endpoint de listagem de execuções por período (paginado)
+    - Endpoint de detalhe de execução com steps embutidos
+    - Endpoint de listagem de steps separado
+    - Endpoint de resumo diário (última execução de cada job no dia)
+    - Endpoint de health dos datasources
+    - Autenticação HTTP Basic
+    - Suporte a múltiplos datasources MySQL com pools independentes
+    - Normalização de status do Spring Batch para status amigáveis
+    - Tratamento centralizado de erros sem expor stack traces
+
+  Não inclui:
+    - Endpoints de escrita (criação, atualização, exclusão)
+    - Execução ou parada de jobs
+    - Alertas automáticos
+    - Dashboard gerencial
+
+CRITÉRIOS DE ACEITE :
+  - Todos os endpoints definidos no contrato (docs/03-api-contract.md) respondem
+    com o formato JSON especificado
+  - Autenticação HTTP Basic obrigatória em todos os endpoints, exceto
+    /actuator/health e /actuator/info
+  - Status 401 retornado para requisições sem credenciais
+  - Status 404 retornado para jobKey inexistente ou inativo
+  - Status 400 retornado quando período excede maxPeriodDays do job ou quando
+    endDate é anterior a startDate
+  - Status 503 retornado quando datasource está indisponível
+  - Stack traces nunca expostos no response
+  - Campos de credenciais nunca expostos no response
+  - endDate é tratado como inclusivo internamente (convertido para endDate+1 na query)
+  - Timezone America/Sao_Paulo aplicado em toda manipulação de datas
+  - possibleStuck é true quando status=STARTED, endTime nulo e duração >
+    stuckThresholdMinutes configurado no job
+  - normalizedStatus = NO_EXECUTION quando não há execução no dia (endpoint summary)
+  - Logs de acesso com requestId, usuário, método, URI, status e duração
+
+STORY POINTS : 13
+PRIORIDADE   : Alta
+
+
+================================================================================
+  SUBTAREFAS
+================================================================================
+
+--------------------------------------------------------------------------------
+SUBTAREFA 1 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-003
+HISTÓRIA    : TRACK-002
+TÍTULO      : Criar estrutura base do projeto Spring Boot e configuração Maven
+
+DESCRIÇÃO   :
+  Inicializar o projeto Spring Boot 3.3 com Java 17 e configurar todas as
+  dependências necessárias no pom.xml. Criar a estrutura de packages conforme
+  definido na arquitetura.
+
+  Packages a criar:
+    com.example.tracking
+    ├── config/
+    ├── controller/
+    ├── datasource/
+    ├── dto/
+    │   ├── request/
+    │   └── response/
+    ├── exception/
+    ├── model/
+    ├── repository/
+    └── service/
+
+  Dependências obrigatórias no pom.xml:
+    - spring-boot-starter-web
+    - spring-boot-starter-jdbc
+    - spring-boot-starter-security
+    - spring-boot-starter-actuator
+    - spring-boot-starter-validation
+    - spring-boot-configuration-processor (optional)
+    - mysql-connector-j (runtime)
+    - spring-boot-starter-test (test)
+    - spring-security-test (test)
+    - rest-assured (test, usada pelos testes funcionais em BaseApiTest)
+
+  Configuração inicial do application.yml:
+    - server.port: 8080
+    - Desabilitar DataSourceAutoConfiguration e
+      DataSourceTransactionManagerAutoConfiguration (datasources criados
+      manualmente)
+    - spring.jackson.serialization.write-dates-as-timestamps: false
+    - spring.jackson.time-zone: America/Sao_Paulo
+    - Expor endpoints actuator: health, info
+    - show-details: never no actuator/health
+
+CRITÉRIOS DE ACEITE :
+  - Projeto compila sem erros com Java 17 (mvn compile)
+  - Aplicação inicia sem erros (mvn spring-boot:run)
+  - GET /actuator/health retorna {"status":"UP"} sem autenticação
+  - Todos os packages criados
+
+STORY POINTS : 1
+
+
+--------------------------------------------------------------------------------
+SUBTAREFA 2 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-004
+HISTÓRIA    : TRACK-002
+TÍTULO      : Implementar configuração de jobs e endpoint GET /api/tracking/jobs
+
+DESCRIÇÃO   :
+  Criar o modelo de configuração de jobs rastreados e expor o endpoint de
+  listagem de jobs ativos.
+
+  Classes a criar:
+
+  TrackedJobsProperties (@ConfigurationProperties + @Validated):
+    - List<JobProperties> jobs
+    - Map<String, DatasourceProperties> datasources
+    - SecurityProperties security (lista de usuários)
+    - CorsProperties cors (lista de origens permitidas)
+    JobProperties campos: key*, jobName*, displayName*, description,
+      datasourceKey*, tablePrefix (padrão BATCH_), stuckThresholdMinutes
+      (padrão 60), maxPeriodDays (padrão 31), enabled (padrão true)
+
+  TrackedJob (record imutável com todos os campos acima)
+
+  JobDto (record de resposta): key, jobName, displayName, description, enabled
+
+  JobService:
+    - Lê jobs de TrackedJobsProperties no construtor, armazena em Map imutável
+    - listActiveJobs(): retorna somente enabled=true, ordenados por displayName
+    - findByKey(key): lança JobNotFoundException se não encontrar ou desabilitado
+
+  JobController:
+    - GET /api/tracking/jobs → jobService.listActiveJobs()
+
+  application.yml — seção tracking.jobs com dois jobs de exemplo:
+    - import-customers apontando para datasource "customer"
+    - process-invoices apontando para datasource "invoice"
+
+  Resposta esperada do endpoint (ver docs/03-api-contract.md seção 1):
+    [{"key":"import-customers","jobName":"importCustomersJob",
+      "displayName":"Importação de Clientes","description":"...","enabled":true}]
+
+CRITÉRIOS DE ACEITE :
+  - GET /api/tracking/jobs retorna array JSON com os jobs configurados
+  - Jobs com enabled=false não aparecem na listagem
+  - Jobs retornados ordenados por displayName
+  - Campos obrigatórios ausentes em JobProperties disparam erro de startup
+  - Validação @NotBlank em key, jobName, displayName, datasourceKey
+
+STORY POINTS : 2
+
+
+--------------------------------------------------------------------------------
+SUBTAREFA 3 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-005
+HISTÓRIA    : TRACK-002
+TÍTULO      : Implementar múltiplos datasources e health check
+
+DESCRIÇÃO   :
+  Criar a infraestrutura de múltiplos datasources com HikariCP independente
+  por banco e o endpoint de verificação de saúde dos datasources.
+
+  Classes a criar:
+
+  DataSourceRegistry:
+    - Map<String, NamedParameterJdbcTemplate> em memória
+    - register(key, template)
+    - get(key): lança DatasourceUnavailableException se chave não encontrada
+    - contains(key), keys()
+
+  DataSourceConfig (@Configuration):
+    - @Bean DataSourceRegistry: itera tracking.datasources, para cada entrada
+      cria HikariDataSource com todos os parâmetros de pool, cria
+      NamedParameterJdbcTemplate com queryTimeout configurado, registra no
+      DataSourceRegistry
+    - Valida que todo job referencia um datasource existente na inicialização
+      (lança IllegalStateException se não encontrar)
+
+  DatasourceHealthDto (record): datasourceKey, status ("UP"/"DOWN"), error
+
+  HealthService:
+    - checkAll(): itera registry.keys(), executa SELECT 1 em cada template,
+      retorna DatasourceHealthDto com UP ou DOWN + mensagem de erro
+
+  HealthController:
+    - GET /api/tracking/health/datasources → healthService.checkAll()
+
+  application.yml — seção tracking.datasources:
+    customer: url, username, password, hikari (maximumPoolSize=5,
+      minimumIdle=1, connectionTimeout=5000, idleTimeout=300000,
+      maxLifetime=600000, queryTimeoutSeconds=10)
+    invoice: mesma estrutura, porta diferente
+
+  Resposta esperada (docs/03-api-contract.md seção 6):
+    [{"datasourceKey":"customer","status":"UP"},
+     {"datasourceKey":"invoice","status":"DOWN","error":"Connection timeout"}]
+
+CRITÉRIOS DE ACEITE :
+  - GET /api/tracking/health/datasources retorna status de cada datasource
+  - Datasource indisponível retorna "DOWN" com mensagem de erro, não lança
+    exceção nem derruba o endpoint
+  - Se um datasource referenciado em um job não existir em tracking.datasources,
+    a aplicação falha no startup com mensagem clara
+  - Cada datasource tem pool HikariCP independente (verificável por nome de pool
+    nos logs do Hikari)
+
+STORY POINTS : 2
+
+
+--------------------------------------------------------------------------------
+SUBTAREFA 4 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-006
+HISTÓRIA    : TRACK-002
+TÍTULO      : Implementar normalização de status e StatusMapper
+
+DESCRIÇÃO   :
+  Criar o mecanismo de normalização dos status técnicos do Spring Batch para
+  status semânticos usados pela API.
+
+  Classes a criar:
+
+  NormalizedStatus (enum):
+    SUCCESS, ERROR, RUNNING, STOPPED, ABANDONED, UNKNOWN, NO_EXECUTION
+    Método estático fromBatchStatus(String batchStatus) usando switch expression:
+      "COMPLETED"           → SUCCESS
+      "FAILED"              → ERROR
+      "STARTED","STARTING","STOPPING" → RUNNING
+      "STOPPED"             → STOPPED
+      "ABANDONED"           → ABANDONED
+      null / blank / outro  → UNKNOWN
+
+  StatusMapper (@Component):
+    normalize(batchStatus): delega para NormalizedStatus.fromBatchStatus
+
+    isPossibleStuck(status, startTime, endTime, thresholdMinutes):
+      Retorna true SOMENTE quando:
+        status == "STARTED"
+        E endTime é null
+        E ChronoUnit.MINUTES.between(startTime, now) > thresholdMinutes
+
+    calculateDurationSeconds(startTime, endTime):
+      Se startTime null → retorna null
+      Se endTime null → usa LocalDateTime.now() como endTime
+      Retorna ChronoUnit.SECONDS.between(startTime, endTime)
+
+    truncateExitMessage(exitMessage):
+      Se null → retorna null
+      Se length <= 500 → retorna inalterado
+      Se length > 500 → retorna substring(0, 500) + "..."
+
+  Tabela completa de mapeamentos (docs/03-api-contract.md — seção
+  "Tabela de status normalizados"):
+    COMPLETED  → SUCCESS
+    FAILED     → ERROR
+    STARTED    → RUNNING
+    STARTING   → RUNNING
+    STOPPING   → RUNNING
+    STOPPED    → STOPPED
+    ABANDONED  → ABANDONED
+    UNKNOWN    → UNKNOWN
+    sem execução → NO_EXECUTION (tratado no SummaryService)
+
+CRITÉRIOS DE ACEITE :
+  - Todos os mapeamentos da tabela de status estão corretos
+  - Valor null ou string desconhecida retorna UNKNOWN
+  - isPossibleStuck retorna false se status != STARTED
+  - isPossibleStuck retorna false se endTime não é null (execução já terminou)
+  - calculateDurationSeconds retorna null quando startTime é null
+  - calculateDurationSeconds usa now() quando endTime é null
+  - truncateExitMessage adiciona "..." ao truncar
+
+STORY POINTS : 1
+
+
+--------------------------------------------------------------------------------
+SUBTAREFA 5 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-007
+HISTÓRIA    : TRACK-002
+TÍTULO      : Implementar consulta de execuções paginada — GET /executions
+
+DESCRIÇÃO   :
+  Criar os repositórios de acesso às tabelas Spring Batch e o endpoint de
+  listagem paginada de execuções por período.
+
+  Classes a criar:
+
+  JobExecutionRepository (@Repository):
+    Classe comum (não Spring Data). Todos os métodos recebem
+    NamedParameterJdbcTemplate como parâmetro.
+    JobExecutionRow (classe interna pública) com campos públicos:
+      jobExecutionId, jobInstanceId, jobName, status, exitCode, exitMessage,
+      createTime, startTime, endTime, lastUpdated (todos LocalDateTime via
+      rs.getObject("COL", LocalDateTime.class))
+
+    Métodos usando text blocks Java 17 e SQL nativo:
+      findByJobNameAndPeriod(template, tablePrefix, jobName, startDateTime,
+        endDateTime, offset, limit):
+        SELECT je.*, ji.JOB_NAME FROM {prefix}JOB_EXECUTION je
+        JOIN {prefix}JOB_INSTANCE ji ON je.JOB_INSTANCE_ID = ji.JOB_INSTANCE_ID
+        WHERE ji.JOB_NAME = :jobName
+          AND je.CREATE_TIME >= :startDateTime
+          AND je.CREATE_TIME < :endDateTime
+        ORDER BY je.CREATE_TIME DESC
+        LIMIT :limit OFFSET :offset
+
+      countByJobNameAndPeriod(template, tablePrefix, jobName,
+        startDateTime, endDateTime): COUNT(*) da mesma query sem LIMIT/OFFSET
+
+      findByIdAndJobName(template, tablePrefix, jobExecutionId, jobName):
+        retorna Optional<JobExecutionRow> — mesma query base com
+        WHERE je.JOB_EXECUTION_ID = :id AND ji.JOB_NAME = :jobName
+
+  PagedResponse<T> (record): content, page, size, totalElements
+
+  JobExecutionDto (record):
+    jobExecutionId, jobInstanceId, jobName, displayName, status,
+    normalizedStatus, exitCode, exitMessage, createTime, startTime, endTime,
+    durationSeconds, lastUpdated, possibleStuck
+
+  ExecutionFilterRequest: startDate, endDate (ambos @DateTimeFormat(iso=DATE))
+
+  TrackingService — método listExecutions:
+    1. jobService.findByKey(jobKey) — lança 404 se não encontrar
+    2. Validar período:
+       - Se endDate < startDate → lança InvalidDateRangeException (400)
+       - Se dias > job.maxPeriodDays → lança InvalidDateRangeException (400)
+    3. Converter: startDt = startDate.atStartOfDay()
+                  endDt   = endDate.plusDays(1).atStartOfDay()
+                  (endDate é inclusivo para o usuário)
+    4. registry.get(job.datasourceKey())
+    5. executionRepository.countByJobNameAndPeriod(...)
+    6. executionRepository.findByJobNameAndPeriod(..., page*size, size)
+    7. Mapear cada JobExecutionRow → JobExecutionDto usando StatusMapper
+    8. Retornar PagedResponse<JobExecutionDto>
+
+  ExecutionController:
+    GET /api/tracking/jobs/{jobKey}/executions
+      Parâmetros: startDate* (DATE), endDate* (DATE),
+                  page (default 0, @Min(0)), size (default 20, @Min(1) @Max(100))
+      → trackingService.listExecutions(jobKey, startDate, endDate, page, size)
+
+  Resposta esperada (docs/03-api-contract.md seção 2):
+    {"content":[...],"page":0,"size":20,"totalElements":1}
+
+  Observações:
+    - exitMessage é truncado a 500 chars na listagem (ver StatusMapper)
+    - durationSeconds calculado com now() se endTime null
+    - possibleStuck conforme configuração do job
+
+CRITÉRIOS DE ACEITE :
+  - GET com startDate e endDate válidos retorna PagedResponse com content,
+    page, size, totalElements corretos
+  - Paginação funciona corretamente (page=1,size=10 retorna registros 11-20)
+  - endDate inclusivo: execução criada no último momento de endDate aparece
+    no resultado
+  - 400 quando endDate < startDate com mensagem descritiva
+  - 400 quando período excede maxPeriodDays com mensagem contendo o limite
+  - 400 quando startDate ou endDate ausentes
+  - 404 quando jobKey não encontrado ou desabilitado
+  - normalizedStatus e possibleStuck calculados corretamente para cada execução
+  - exitMessage truncado a 500 chars + "..." quando excede
+
+STORY POINTS : 3
+
+
+--------------------------------------------------------------------------------
+SUBTAREFA 6 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-008
+HISTÓRIA    : TRACK-002
+TÍTULO      : Implementar detalhe de execução e steps — GET /executions/{id}
+
+DESCRIÇÃO   :
+  Criar os endpoints de detalhe de execução (com steps embutidos) e de
+  listagem de steps separada.
+
+  Classes a criar / complementar:
+
+  StepExecutionRepository (@Repository):
+    StepExecutionRow (classe interna pública): stepExecutionId, jobExecutionId,
+      stepName, status, exitCode, exitMessage, readCount, writeCount,
+      commitCount, rollbackCount, readSkipCount, processSkipCount,
+      writeSkipCount, filterCount, startTime, endTime, lastUpdated
+
+    findByJobExecutionId(template, tablePrefix, jobExecutionId):
+      SELECT * FROM {prefix}STEP_EXECUTION
+      WHERE JOB_EXECUTION_ID = :jobExecutionId
+      ORDER BY START_TIME ASC, STEP_EXECUTION_ID ASC
+
+  StepExecutionDto (record):
+    stepExecutionId, stepName, status, normalizedStatus, exitCode, exitMessage,
+    readCount, writeCount, commitCount, rollbackCount, readSkipCount,
+    processSkipCount, writeSkipCount, filterCount, startTime, endTime,
+    durationSeconds
+
+  ExecutionDetailDto (record):
+    Todos os campos de JobExecutionDto + List<StepExecutionDto> steps
+    (exitMessage completo, sem truncamento)
+
+  TrackingService — método getExecutionDetail:
+    1. jobService.findByKey(jobKey)
+    2. registry.get(job.datasourceKey())
+    3. executionRepository.findByIdAndJobName(template, tablePrefix, id, jobName)
+       → lança JobNotFoundException (404) se Optional vazio
+    4. stepRepository.findByJobExecutionId(...)
+    5. Mapear steps → List<StepExecutionDto>
+    6. Retornar ExecutionDetailDto com steps embutidos
+
+  TrackingService — método listSteps:
+    1. jobService.findByKey(jobKey)
+    2. registry.get(job.datasourceKey())
+    3. executionRepository.findByIdAndJobName(...) → 404 se não encontrar
+       (valida que a execução existe E pertence ao job informado)
+    4. stepRepository.findByJobExecutionId(...)
+    5. Retornar List<StepExecutionDto>
+
+  ExecutionController — complementar:
+    GET /api/tracking/jobs/{jobKey}/executions/{jobExecutionId}
+      → trackingService.getExecutionDetail(jobKey, jobExecutionId)
+    GET /api/tracking/jobs/{jobKey}/executions/{jobExecutionId}/steps
+      → trackingService.listSteps(jobKey, jobExecutionId)
+
+  Resposta esperada (docs/03-api-contract.md seções 3 e 4)
+
+  Observações:
+    - exitMessage no detalhe NÃO é truncado (retorna completo)
+    - 404 quando jobExecutionId existe mas pertence a outro job
+      (findByIdAndJobName filtra por jobName)
+
+CRITÉRIOS DE ACEITE :
+  - GET /executions/{id} retorna ExecutionDetailDto com campo "steps" populado
+  - Steps ordenados por startTime ASC
+  - exitMessage no detalhe retorna mensagem completa (sem truncamento)
+  - 404 quando jobExecutionId não existe no datasource do job
+  - 404 quando jobExecutionId pertence a outro job (cross-job access negado)
+  - GET /executions/{id}/steps retorna array de StepExecutionDto
+  - durationSeconds calculado para cada step
+  - normalizedStatus calculado para cada step
+
+STORY POINTS : 2
+
+
+--------------------------------------------------------------------------------
+SUBTAREFA 7 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-009
+HISTÓRIA    : TRACK-002
+TÍTULO      : Implementar resumo diário — GET /api/tracking/summary
+
+DESCRIÇÃO   :
+  Criar o endpoint de resumo diário que retorna a situação de cada job
+  configurado em uma data específica, usado como daily board operacional.
+
+  Classes a criar / complementar:
+
+  JobSummaryDto (record):
+    jobKey, displayName, lastExecutionId, status, normalizedStatus,
+    startTime, endTime, durationSeconds, possibleStuck,
+    datasourceAvailable, executionCount
+
+  SummaryRequest: date (@DateTimeFormat(iso=DATE)), jobs (List<String>, opcional)
+
+  JobExecutionRepository — métodos adicionais:
+    findLastByJobNameAndDate(template, tablePrefix, jobName,
+      startDateTime, endDateTime):
+      Query igual à paginada mas com LIMIT 1 e ORDER BY CREATE_TIME DESC
+      Retorna Optional<JobExecutionRow>
+
+    countByJobNameAndDate(template, tablePrefix, jobName,
+      startDateTime, endDateTime):
+      COUNT(*) das execuções do dia
+
+  SummaryService — método getSummary(date, jobKeys):
+    1. Se jobKeys null ou vazio → usa jobService.listActiveJobs() para obter
+       todos os jobs ativos
+    2. Se jobKeys preenchido → jobService.findByKey() para cada chave
+    3. Para cada job, dentro de try/catch(DatasourceUnavailableException):
+       a. registry.get(job.datasourceKey())
+       b. startDt = date.atStartOfDay()
+          endDt   = date.plusDays(1).atStartOfDay()
+       c. findLastByJobNameAndDate → Optional<JobExecutionRow>
+       d. countByJobNameAndDate → int
+       e. Se Optional vazio → JobSummaryDto com normalizedStatus=NO_EXECUTION,
+          datasourceAvailable=true, executionCount=count, demais campos nulos
+       f. Se Optional presente → JobSummaryDto com dados da última execução,
+          normalizedStatus calculado, possibleStuck calculado
+    4. Se DatasourceUnavailableException → capturar silenciosamente,
+       retornar JobSummaryDto com datasourceAvailable=false,
+       normalizedStatus=NO_EXECUTION, todos os campos de execução nulos,
+       executionCount=0
+    5. Retornar List<JobSummaryDto>
+
+  SummaryController:
+    GET /api/tracking/summary?date=2026-06-01&jobs=import-customers,process-invoices
+      Parâmetro date* (DATE obrigatório), jobs (List<String>, opcional)
+      → summaryService.getSummary(date, jobs)
+
+  Resposta esperada (docs/03-api-contract.md seção 5)
+
+CRITÉRIOS DE ACEITE :
+  - Sem parâmetro "jobs" retorna todos os jobs ativos configurados
+  - Com parâmetro "jobs" retorna somente os jobs informados
+  - normalizedStatus = "NO_EXECUTION" (não null) quando job sem execução no dia
+  - executionCount correto quando há múltiplas execuções no dia
+  - lastExecutionId aponta para a execução mais recente do dia
+  - datasourceAvailable = false quando banco indisponível, sem lançar exceção
+  - 400 quando parâmetro "date" ausente
+  - 404 quando jobKey informado não existe ou está desabilitado
+
+STORY POINTS : 2
+
+
+--------------------------------------------------------------------------------
+SUBTAREFA 8 de 8
+--------------------------------------------------------------------------------
+
+TIPO        : Subtarefa
+CHAVE       : TRACK-010
+HISTÓRIA    : TRACK-002
+TÍTULO      : Implementar segurança, tratamento de erros, logging e testes
+
+DESCRIÇÃO   :
+  Finalizar a aplicação com segurança HTTP Basic, handler global de erros,
+  logging estruturado com requestId e cobertura de testes.
+
+  ── SEGURANÇA ──────────────────────────────────────────────────────────────
+
+  SecurityConfig:
+    - CSRF desabilitado
+    - CORS via WebConfig (lê tracking.cors.allowed-origins)
+    - Headers de segurança:
+        X-Content-Type-Options: nosniff
+        X-Frame-Options: DENY
+        HSTS: max-age=31536000; includeSubDomains
+        Referrer-Policy: strict-origin-when-cross-origin
+    - /actuator/health e /actuator/info: permitAll()
+    - Demais rotas: authenticated()
+    - HTTP Basic stateless (SessionCreationPolicy.STATELESS)
+    - UserDetailsService lê usuários de TrackedJobsProperties.security.users
+    - Senhas codificadas com BCryptPasswordEncoder
+
+  ── LOGGING ────────────────────────────────────────────────────────────────
+
+  RequestLoggingFilter (extends OncePerRequestFilter):
+    - Gera requestId = UUID.randomUUID().substring(0, 8)
+    - MDC.put("requestId", requestId)
+    - Injeta header X-Request-Id no response
+    - Ao final: loga "{METHOD} {URI} {STATUS} {DURATION}ms user={principal}"
+    - Não filtra /actuator
+
+  application.yml — logging:
+    level.com.example.tracking: ${LOG_LEVEL:INFO}
+    pattern.console: inclui %X{requestId:-} no formato
+    Demais pacotes em WARN (spring.security, hikari)
+
+  ── TRATAMENTO DE ERROS ────────────────────────────────────────────────────
+
+  ApiErrorDto (record): timestamp (LocalDateTime), status (int), error (String),
+    message (String), path (String)
+
+  GlobalExceptionHandler (@RestControllerAdvice):
+    JobNotFoundException           → 404
+    InvalidDateRangeException      → 400
+    DatasourceUnavailableException → 503 + log.warn
+    QueryTimeoutException          → 503 + mensagem amigável + log.warn
+    DataAccessException            → 503 + log.error
+    TrackingQueryException         → 500 + log.error
+    MissingServletRequestParameterException → 400 com nome do parâmetro
+    MethodArgumentTypeMismatchException     → 400 com nome e valor do parâmetro
+    Exception (genérico)                    → 500 + log.error
+
+  Stack traces nunca retornados ao cliente.
+
+  ── TESTES ─────────────────────────────────────────────────────────────────
+
+  Unitários e de controller (mvn test — sem banco):
+    StatusMapperTest:
+      Todos os mapeamentos de status (parameterizado @CsvSource)
+      normalize(null) → UNKNOWN
+      isPossibleStuck: STARTED + sem endTime + threshold excedido → true
+      isPossibleStuck: STARTED + sem endTime + dentro do threshold → false
+      isPossibleStuck: STARTED + com endTime → false
+      isPossibleStuck: FAILED → false
+      calculateDurationSeconds: com ambos os tempos
+      calculateDurationSeconds: sem endTime usa now()
+      calculateDurationSeconds: startTime null → null
+      truncateExitMessage: curta, longa (> 500), null
+
+    JobServiceTest:
+      listActiveJobs retorna somente enabled=true ordenados por displayName
+      listActiveJobs mapeia campos corretamente
+      findByKey retorna job existente e ativo
+      findByKey lança JobNotFoundException para chave inexistente
+      findByKey lança JobNotFoundException para job desabilitado
+      isEnabled: true, false (desabilitado), false (inexistente)
+
+    TrackingServiceTest (@MockitoSettings LENIENT):
+      listExecutions: retorna PagedResponse com dados corretos
+      listExecutions: offset calculado como page*size
+      listExecutions: endDate+1 passado ao repositório (endDate inclusivo)
+      listExecutions: InvalidDateRangeException quando endDate < startDate
+      listExecutions: InvalidDateRangeException quando período > maxPeriodDays
+      listExecutions: sem exceção quando período == maxPeriodDays exato
+      getExecutionDetail: retorna detalhe com steps embutidos
+      getExecutionDetail: JobNotFoundException quando execução não encontrada
+      listSteps: retorna steps
+      listSteps: JobNotFoundException quando execução não encontrada
+      listSteps: lista vazia quando execução existe sem steps
+
+    SummaryServiceTest (@MockitoSettings LENIENT):
+      getSummary null jobKeys → usa todos os ativos
+      getSummary empty jobKeys → usa todos os ativos
+      getSummary com jobKeys específicos → não chama listActiveJobs
+      execução presente no dia → popula lastExecutionId, status, executionCount
+      sem execução no dia → normalizedStatus=NO_EXECUTION (não null)
+      múltiplas execuções → executionCount correto
+      datasource indisponível → datasourceAvailable=false sem lançar exceção
+      boundaries de data: startDt=date.atStartOfDay, endDt=date+1.atStartOfDay
+
+    JobControllerTest (MockMvc standalone + GlobalExceptionHandler):
+      GET /api/tracking/jobs → 200 com lista de jobs
+      GET /api/tracking/jobs → lista vazia retorna []
+
+    ExecutionControllerTest (MockMvc standalone + GlobalExceptionHandler):
+      GET /executions → 200 com PagedResponse
+      GET /executions → 400 sem startDate
+      GET /executions → 400 sem endDate
+      GET /executions → 400 quando período inválido (InvalidDateRangeException)
+      GET /executions → 404 para job inexistente
+      GET /executions/{id} → 200 com detalhe
+      GET /executions/{id} → 404 quando não encontrado
+      GET /executions/{id}/steps → 200 com lista de steps
+
+  Funcionais de API (mvn test -Pfunctional — requer docker-compose.test.yml):
+    Configurar maven-surefire para excluir *ApiTest no perfil padrão e
+    incluir somente no perfil "functional" (combine.self="override")
+    BaseApiTest com @SpringBootTest(RANDOM_PORT) + @TestPropertySource
+      apontando para portas 3317/3318
+    Scripts SQL em src/test/resources/sql/ (schema apenas, sem dados)
+    BatchDataFixture (@Component) com insertCompletedExecution,
+      insertFailedExecution, insertStep, reset()
+    JobApiTest, ExecutionApiTest, SummaryApiTest, HealthApiTest
+    @BeforeEach reseta ambos os bancos
+
+CRITÉRIOS DE ACEITE :
+  - 401 para qualquer endpoint (exceto /actuator/health) sem credenciais
+  - Response nunca contém stack trace
+  - Response nunca contém senha ou URL de banco
+  - Todos os endpoints retornam ApiErrorDto padronizado em caso de erro
+  - Header X-Request-Id presente em todos os responses
+  - Logs de acesso gerados para cada request com requestId, usuário e duração
+  - mvn test executa 57 testes, 0 falhas
+  - mvn test -Pfunctional executa 28 testes, 0 falhas
+    (requer docker compose -f docker-compose.test.yml up -d antes)
+
+STORY POINTS : 3
+
+
+================================================================================
+  RESUMO
+================================================================================
+
+ÉPICO        : TRACK-001 — API de Tracking de Jobs Spring Batch
+HISTÓRIA     : TRACK-002 — [Backend] Implementar API REST de consulta Spring Batch
+               Story Points: 13
+
+SUBTAREFAS   :
+  TRACK-003  Estrutura base do projeto e configuração Maven             1 SP
+  TRACK-004  Configuração de jobs e endpoint GET /api/tracking/jobs     2 SP
+  TRACK-005  Múltiplos datasources e health check                       2 SP
+  TRACK-006  Normalização de status e StatusMapper                      1 SP
+  TRACK-007  Consulta de execuções paginada — GET /executions           3 SP
+  TRACK-008  Detalhe de execução e steps — GET /executions/{id}        2 SP
+  TRACK-009  Resumo diário — GET /api/tracking/summary                  2 SP
+  TRACK-010  Segurança, tratamento de erros, logging e testes           3 SP
+             ──────────────────────────────────────────────────────────
+             Total                                                      16 SP
+
+DEPENDÊNCIAS (ordem sugerida):
+  TRACK-003 → TRACK-004 → TRACK-005 → TRACK-006
+                                     → TRACK-007 → TRACK-008
+                                     → TRACK-009
+                         → TRACK-010 (pode começar após TRACK-006,
+                                      finalizado em paralelo com 007-009)
+
+REFERÊNCIAS  :
+  docs/01-business-requirements.md
+  docs/02-architecture.md
+  docs/03-api-contract.md
+  docs/04-database.md
+  docs/07-implementation-plan.md
+  docs/09-backend.md
+
+================================================================================
+  NOTA DE VERIFICAÇÃO (2026-07-22)
+================================================================================
+
+Documento revisado por engenharia reversa do código-fonte atual do backend
+(com.example.tracking, pom.xml, application.yml) para confirmar que cada
+subtarefa reflete fielmente a implementação existente. Todas conferem, com
+uma correção aplicada:
+
+  - TRACK-003: adicionada a dependência rest-assured (test), usada por
+    BaseApiTest e ausente da lista original de dependências.
+
+Itens de dívida técnica identificados durante a verificação (não impedem a
+reconstrução do backend a partir deste documento, mas vale limpar em um
+próximo ciclo):
+
+  - ExecutionController, SummaryController, JobExecutionDto e JobSummaryDto
+    contêm comentários "// TODO: Épico 3 — ..." remanescentes de uma
+    numeração de épico anterior à adotada neste documento (TRACK-XXX). As
+    classes já estão implementadas e os comentários podem ser removidos.
+  - application-local.yml é um arquivo de exemplo para overrides locais
+    (profile "local", credenciais de desenvolvimento), não obrigatório para
+    o funcionamento da aplicação — não precisa de subtarefa própria.
+
+================================================================================
